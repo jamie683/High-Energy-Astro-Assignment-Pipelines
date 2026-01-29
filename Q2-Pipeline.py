@@ -33,6 +33,11 @@ EC_GRID_KEV = [15.0, 20.0, 25.0]
 FIDUCIAL_E_FIT_MIN = 25.0
 FIDUCIAL_EC = 20.0
 
+# upper bound to reduce noise-dominated tail contamination
+FIDUCIAL_E_FIT_MAX = 200.0          # keV (reasonable default from spectrum)
+E_FIT_MAX_GRID_KEV = [150.0, 200.0]
+
+
 # Assignment-defined mapping
 LAST_DIGIT_TO_EVENT = {
     0: ("16-Oct-2010", 9.5e34, 420.0),
@@ -59,7 +64,6 @@ def last_digit(student_number: str) -> int:
         raise ValueError("Student number must contain digits.")
     return int(digits[-1])
 
-
 def load_spectrum(csv_path: str) -> pd.DataFrame:
     df = pd.read_csv(csv_path)
 
@@ -75,7 +79,6 @@ def load_spectrum(csv_path: str) -> pd.DataFrame:
     df = df[df["I"] > 0].sort_values("E_keV").reset_index(drop=True)
     return df
 
-
 def fit_gamma(E, I):
     x = np.log10(E)
     y = np.log10(I)
@@ -88,6 +91,10 @@ def compute_pnth(C, gamma, Ec):
         return np.nan, delta
     Pnth = C * (Ec ** (2 - delta)) / (delta - 2)
     return Pnth, delta
+
+def window(df: pd.DataFrame, Emin: float, Emax: float) -> pd.DataFrame:
+    sub = df[(df["E_keV"] >= Emin) & (df["E_keV"] <= Emax)]
+    return sub
 
 
 # --- Main ---
@@ -129,7 +136,7 @@ Emins = np.arange(8, 41, 2)
 gammas = []
 
 for Emin in Emins:
-    sub = df[df["E_keV"] >= Emin]
+    sub = window(df, Emin, FIDUCIAL_E_FIT_MAX)
     if len(sub) < 6:
         gammas.append(np.nan)
     else:
@@ -156,7 +163,7 @@ print("\nRunning sensitivity grid...")
 grid_rows = []
 
 for Emin in E_FIT_GRID_KEV:
-    sub = df[df["E_keV"] >= Emin]
+    sub = window(df, Emin, FIDUCIAL_E_FIT_MAX)
     if len(sub) < 6:
         gamma = np.nan
         Pnth_vals = {Ec: np.nan for Ec in EC_GRID_KEV}
@@ -201,16 +208,23 @@ else:
 
 
 # -- Stage 2b: Human decisions --
-use_fid = input("Use fiducial (25 keV, 20 keV)? [Y/n]: ").strip().lower()
+use_fid = input(
+    "\nUse fiducial fit values "
+    f"(Emin={FIDUCIAL_E_FIT_MIN:g} keV, "
+    f"Emax={FIDUCIAL_E_FIT_MAX:g} keV, "
+    f"Ec={FIDUCIAL_EC:g} keV)? [Y/n]: "
+).strip().lower()
+use_fid = use_fid if use_fid in ("", "y", "yes", "n", "no") else ""
+
 if use_fid in ("", "y", "yes"):
-    E_fit_min, Ec = FIDUCIAL_E_FIT_MIN, FIDUCIAL_EC
+    E_fit_min, Ec, E_fit_max = FIDUCIAL_E_FIT_MIN, FIDUCIAL_EC, FIDUCIAL_E_FIT_MAX
 else:
     E_fit_min = float(input("Enter lower energy for non-thermal photon fit E_fit_min [keV]: "))
+    E_fit_max = float(input("Enter upper energy for non-thermal photon fit E_fit_max [keV]: "))
     Ec = float(input("Enter assumed electron low-energy cutoff Ec [keV]: "))
 
-
 # -- Stage 3: Calculation --
-fit_df = df[df["E_keV"] >= E_fit_min]
+fit_df = window(df, E_fit_min, E_fit_max)
 gamma = fit_gamma(fit_df["E_keV"], fit_df["I"])
 delta = gamma - 1.5
 
@@ -226,6 +240,7 @@ results = {
     "C_erg_per_keV_per_s": C,
     "duration_s": duration_s,
     "E_fit_min_keV": E_fit_min,
+    "E_fit_max_keV": E_fit_max,
     "Ec_keV": Ec,
     "gamma": gamma,
     "delta": delta,
